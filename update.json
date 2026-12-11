@@ -1,10 +1,20 @@
 {
   "name": "tigr-retry",
   "description": "Retry with exponential backoff and jitter, deadlines, retry budget and circuit breaker; time-injected state machines.",
-  "latest": "",
-  "versions": {},
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr-retry/releases/download/v0.1.0/tigr-retry-v0.1.0.zip",
+      "sha256": "3349d65f7d63bb5318da9cb0cbf04b8981e8f613fb15e45968dc7521db8536b5",
+      "date": "2026-12-12",
+      "dependencies": {}
+    }
+  },
   "imports": [
     "retry"
   ],
-  "verified_targets": []
+  "verified_targets": [
+    "windows-x64",
+    "linux-x64"
+  ]
 }
