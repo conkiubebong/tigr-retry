@@ -1,0 +1,41 @@
+"""Throughput of the retry state machines. Build with --release and run."""
+import time
+from retry import CircuitBreaker, Backoff, Rng, TpsBudget
+from retry.compat import TowerBackoff, FloatSource
+
+N: int = 2000000
+t0: float = time.monotonic()
+cb = CircuitBreaker(0, 5, 1000000000, 1000000000, 1, 20, 50)
+now: int = 0
+ok: int = 0
+for i in range(N):
+    now += 1000
+    tok: int = cb.allow(now)
+    if tok >= 1:
+        ok += 1
+        cb.done(tok, i % 7 != 0, now)
+d1: float = time.monotonic() - t0
+print("CircuitBreaker allow+done: " + str(int(float(N) / d1)) + " requests/s")
+
+t0 = time.monotonic()
+bo = Backoff(1000000, 60000000000, 1)
+rng = Rng(5)
+s: int = 0
+for i in range(N):
+    s += bo.next(rng)
+    if i % 30 == 29:
+        bo.reset()
+d2: float = time.monotonic() - t0
+print("Backoff.next (full jitter): " + str(int(float(N) / d2)) + " delays/s")
+
+t0 = time.monotonic()
+bg = TpsBudget(0, 10000000000, 10, 1, 5)
+now = 0
+for i in range(N):
+    now += 1000000
+    if i % 5 != 0:
+        bg.deposit(now)
+    elif bg.withdraw(now):
+        ok += 1
+d3: float = time.monotonic() - t0
+print("TpsBudget deposit/withdraw: " + str(int(float(N) / d3)) + " ops/s")

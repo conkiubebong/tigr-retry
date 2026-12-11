@@ -1,0 +1,94 @@
+"""Retry policy as a state machine: it never sleeps; it tells the caller how long to wait."""
+from ._rng import Rng
+from ._backoff import Backoff
+from ._clock import ManualClock
+
+STOP: int = -1
+
+
+class Deadline:
+    """An absolute time on the caller's clock; `at_ns < 0` means no deadline."""
+
+    at_ns: int
+
+    def __init__(self, at_ns: int = -1) -> None:
+        self.at_ns = at_ns
+
+    @staticmethod
+    def after(now_ns: int, timeout_ns: int) -> Deadline:
+        return Deadline(now_ns + timeout_ns)
+
+    def expired(self, now_ns: int) -> bool:
+        return self.at_ns >= 0 and now_ns >= self.at_ns
+
+    def remaining_ns(self, now_ns: int) -> int:
+        """Nanoseconds left (never negative); a very large number when there is no deadline."""
+        if self.at_ns < 0:
+            return 9223372036854775807
+        if now_ns >= self.at_ns:
+            return 0
+        return self.at_ns - now_ns
+
+    def clamp(self, now_ns: int, d_ns: int) -> int:
+        """Shorten a wait so it does not pass the deadline."""
+        r: int = self.remaining_ns(now_ns)
+        if d_ns > r:
+            return r
+        return d_ns
+
+
+class Retrier:
+    """Decides, after each failed try, whether to retry and after how long.
+
+    Stops (returns STOP = -1) when `max_attempts` tries were made (0 = unlimited), when the wait
+    would push the total time past `max_elapsed_ns` since `start` (0 = unlimited; the rule of
+    cenkalti/backoff), or past the absolute `deadline`. A server hint (Retry-After) raises the wait.
+    """
+
+    backoff: Backoff
+    max_attempts: int
+    max_elapsed_ns: int
+    deadline: Deadline
+    start_ns: int
+    failures: int
+
+    def __init__(self, backoff: Backoff, max_attempts: int = 0, max_elapsed_ns: int = 0, deadline: Deadline = Deadline(-1), start_ns: int = 0) -> None:
+        self.backoff = backoff
+        self.max_attempts = max_attempts
+        self.max_elapsed_ns = max_elapsed_ns
+        self.deadline = deadline
+        self.start_ns = start_ns
+        self.failures = 0
+
+    def start(self, now_ns: int) -> None:
+        self.start_ns = now_ns
+        self.failures = 0
+        self.backoff.reset()
+
+    def next_delay(self, now_ns: int, rng: Rng, hint_ns: int = 0) -> int:
+        """Call after a failed try. Returns the wait in ns (>= 0) or STOP."""
+        self.failures += 1
+        if self.max_attempts > 0 and self.failures >= self.max_attempts:
+            return STOP
+        d: int = self.backoff.next(rng)
+        if hint_ns > d:
+            d = hint_ns
+        if self.max_elapsed_ns > 0 and (now_ns - self.start_ns) + d > self.max_elapsed_ns:
+            return STOP
+        if self.deadline.at_ns >= 0 and now_ns + d > self.deadline.at_ns:
+            return STOP
+        return d
+
+
+def run(op: Callable[[int], bool], retrier: Retrier, clock: ManualClock, rng: Rng) -> bool:
+    """Run `op(attempt)` until it returns True or the retrier stops. `clock` needs now_ns and sleep_ns."""
+    retrier.start(clock.now_ns())
+    attempt: int = 0
+    while True:
+        if op(attempt):
+            return True
+        d: int = retrier.next_delay(clock.now_ns(), rng)
+        if d < 0:
+            return False
+        clock.sleep_ns(d)
+        attempt += 1

@@ -1,0 +1,79 @@
+"""CircuitBreaker against sony/gobreaker v1.0.0 (clock injected): states, counts and every
+state change over long random schedules with stale completions."""
+from retry import CircuitBreaker
+from golden_breaker import BREAKER
+P: int = 1000000007
+
+
+class Lcg:
+    s: int
+
+    def __init__(self, seed: int) -> None:
+        self.s = seed
+
+    def next(self) -> int:
+        self.s = (self.s * 1103515245 + 12345) % 2147483648
+        return self.s >> 8
+
+    def wide(self, m: int) -> int:
+        a: int = self.next()
+        b: int = self.next()
+        return ((a << 23) | b) % m
+
+
+def fold(h: int, v: int) -> int:
+    return (h * 31 + (v + 1) % P) % P
+
+failures: int = 0
+for c in BREAKER:
+    # [max_requests, interval, timeout, mode, p1, p2, steps, seed, maxgap, psucc, maxpending, hash, transitions]
+    r = Lcg(c[7])
+    now: int = 0
+    cb = CircuitBreaker(now, c[0], c[1], c[2], c[3], c[4], c[5])
+    h: int = 0
+    trans: int = 0
+    pending: list[int] = []
+    for i in range(c[6]):
+        a: int = r.next()
+        if a % 10 != 0:
+            now += r.wide(c[8])
+        op: int = r.next() % 10
+        if op < 5:
+            tok: int = cb.allow(now)
+            for code0 in cb.drain_transitions():
+                h = fold(h, 100 + code0)
+                trans += 1
+            if tok >= 1:
+                h = fold(h, 0)
+                if len(pending) < c[10]:
+                    pending.append(tok)
+                else:
+                    cb.done(tok, r.next() % 100 < c[9], now)
+                    for code1 in cb.drain_transitions():
+                        h = fold(h, 100 + code1)
+                        trans += 1
+            else:
+                h = fold(h, tok)
+        elif op < 9:
+            if len(pending) > 0:
+                idx: int = r.next() % len(pending)
+                t2: int = pending[idx]
+                del pending[idx]
+                cb.done(t2, r.next() % 100 < c[9], now)
+        for code in cb.drain_transitions():
+            h = fold(h, 100 + code)
+            trans += 1
+        s: int = cb.state(now)
+        for code in cb.drain_transitions():
+            h = fold(h, 100 + code)
+            trans += 1
+        h = fold(h, s)
+        for v in cb.counts():
+            h = fold(h, v)
+    ok: bool = h == c[11] and trans == c[12]
+    print("gobreaker max_requests=" + str(c[0]) + " mode=" + str(c[3]) + " steps=" + str(c[6]) + " transitions=" + str(trans) + ": " + ("PASS" if ok else "FAIL hash=" + str(h)))
+    if not ok:
+        failures += 1
+if failures > 0:
+    raise RuntimeError("breaker differential failures: " + str(failures))
+print("BREAKER DIFFERENTIAL PASSED")

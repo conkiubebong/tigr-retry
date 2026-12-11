@@ -1,0 +1,168 @@
+"""Float ports for exact parity with the Go and Rust libraries (needs floating point, so
+Windows-only with DaoMai 0.2.4). Random numbers come from a `FloatSource` the caller owns and
+are drawn at the same points as in the originals: floats in [0, 1)."""
+import math
+
+MAX_I64_F: float = 9223372036854775807.0
+
+
+class FloatSource:
+    """Subclass and override `next_float`; the default is a fixed 0.5."""
+
+    def next_float(self) -> float:
+        return 0.5
+
+
+def tps_amounts(percent: float) -> list[int]:
+    """[deposit, withdraw] for tower's retry_percent (0 .. 1000)."""
+    if percent == 0.0:
+        return [0, 1]
+    if percent <= 1.0:
+        return [1, int(1.0 / percent)]
+    return [1000, int(1000.0 / percent)]
+
+
+class CenkaltiBackoff:
+    """cenkalti/backoff v4.3.0 ExponentialBackOff. `next_backoff` returns -1 for Stop."""
+
+    initial_ns: int
+    factor: float
+    mult: float
+    max_interval_ns: int
+    max_elapsed_ns: int
+    current_ns: int
+    start_ns: int
+
+    def __init__(self, now_ns: int, initial_ns: int = 500000000, factor: float = 0.5, mult: float = 1.5, max_interval_ns: int = 60000000000, max_elapsed_ns: int = 900000000000) -> None:
+        self.initial_ns = initial_ns
+        self.factor = factor
+        self.mult = mult
+        self.max_interval_ns = max_interval_ns
+        self.max_elapsed_ns = max_elapsed_ns
+        self.reset(now_ns)
+
+    def reset(self, now_ns: int) -> None:
+        self.current_ns = self.initial_ns
+        self.start_ns = now_ns
+
+    def next_backoff(self, now_ns: int, u: float) -> int:
+        """`u` is a fresh random float in [0, 1) (the original draws one on every call)."""
+        elapsed: int = now_ns - self.start_ns
+        nxt: int = self.current_ns
+        if self.factor != 0.0:
+            delta: float = self.factor * float(self.current_ns)
+            mn: float = float(self.current_ns) - delta
+            mx: float = float(self.current_ns) + delta
+            nxt = int(mn + (u * (mx - mn + 1.0)))
+        if float(self.current_ns) >= float(self.max_interval_ns) / self.mult:
+            self.current_ns = self.max_interval_ns
+        else:
+            self.current_ns = int(float(self.current_ns) * self.mult)
+        if self.max_elapsed_ns != 0 and elapsed + nxt > self.max_elapsed_ns:
+            return -1
+        return nxt
+
+
+class JpilloraBackoff:
+    """jpillora/backoff v1.1.0 Backoff (jitter draws one float only when it is used)."""
+
+    min_ns: int
+    max_ns: int
+    factor: float
+    jitter: bool
+    attempt: int
+
+    def __init__(self, min_ns: int = 100000000, max_ns: int = 10000000000, factor: float = 2.0, jitter: bool = False) -> None:
+        self.min_ns = min_ns
+        self.max_ns = max_ns
+        self.factor = factor
+        self.jitter = jitter
+        self.attempt = 0
+
+    def for_attempt(self, attempt: float, src: FloatSource) -> int:
+        mn: int = self.min_ns
+        if mn <= 0:
+            mn = 100000000
+        mx: int = self.max_ns
+        if mx <= 0:
+            mx = 10000000000
+        if mn >= mx:
+            return mx
+        f: float = self.factor
+        if f <= 0.0:
+            f = 2.0
+        minf: float = float(mn)
+        durf: float = minf * math.pow(f, attempt)
+        if self.jitter:
+            durf = src.next_float() * (durf - minf) + minf
+        if durf > MAX_I64_F - 512.0:
+            return mx
+        dur: int = int(durf)
+        if dur < mn:
+            return mn
+        if dur > mx:
+            return mx
+        return dur
+
+    def duration(self, src: FloatSource) -> int:
+        d: int = self.for_attempt(float(self.attempt), src)
+        self.attempt += 1
+        return d
+
+    def reset(self) -> None:
+        self.attempt = 0
+
+
+class TowerBackoff:
+    """tower 0.5.3 ExponentialBackoff: base = min * 2^n capped at max, plus a random part up to
+    `jitter * base` that never takes the total past max."""
+
+    min_ns: int
+    max_ns: int
+    jitter: float
+    iterations: int
+
+    def __init__(self, min_ns: int, max_ns: int, jitter: float) -> None:
+        if min_ns > max_ns or max_ns == 0 or jitter < 0.0 or jitter > 100.0:
+            raise ValueError("invalid backoff")
+        self.min_ns = min_ns
+        self.max_ns = max_ns
+        self.jitter = jitter
+        self.iterations = 0
+
+    def base(self) -> int:
+        # tower multiplies by 2_u32.saturating_pow(iterations): 2^n up to n = 31, then 4294967295.
+        mult: int = 4294967295
+        if self.iterations < 32:
+            mult = 1 << self.iterations
+        if self.min_ns > self.max_ns // mult:
+            return self.max_ns
+        b: int = self.min_ns * mult
+        if b > self.max_ns:
+            return self.max_ns
+        return b
+    def _jitter(self, base: int, src: FloatSource) -> int:
+        if self.jitter == 0.0:
+            return 0
+        rj: float = src.next_float() * self.jitter
+        secs_f: float = float(base // 1000000000) * rj
+        nanos_f: float = float(base % 1000000000) * rj
+        remaining: int = self.max_ns - base
+        if secs_f >= float(remaining) / 1000000000.0 + 1.0:
+            return remaining
+        nanos_i: int = int(nanos_f)
+        if nanos_i > 4294967295:
+            nanos_i = 4294967295
+        total: int = int(secs_f) * 1000000000 + nanos_i
+        if total > remaining:
+            return remaining
+        return total
+
+    def restart(self) -> None:
+        self.iterations = 0
+
+    def next_backoff(self, src: FloatSource) -> int:
+        b: int = self.base()
+        n: int = b + self._jitter(b, src)
+        self.iterations += 1
+        return n

@@ -1,0 +1,12 @@
+"""Retry, backoff, deadlines, retry budget and circuit breaker as time-injected state machines.
+
+Nothing here sleeps or reads a clock: the caller passes `now_ns` and acts on the answers.
+Float ports with exact parity to cenkalti/backoff, jpillora/backoff and tower are in `retry.compat`;
+the real clock is in `retry.system`.
+"""
+from ._rng import Rng
+from ._backoff import Backoff, JITTER_NONE, JITTER_FULL, JITTER_EQUAL, JITTER_DECORRELATED
+from ._retrier import Retrier, Deadline, STOP, run
+from ._breaker import CircuitBreaker, CLOSED, HALF_OPEN, OPEN, ERR_OPEN, ERR_TOO_MANY, TRIP_CONSECUTIVE, TRIP_RATIO
+from ._budget import TpsBudget
+from ._clock import ManualClock

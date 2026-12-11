@@ -1,0 +1,8 @@
+[package]
+name = "tower-retry-golden"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tower = { version = "=0.5.3", features = ["retry", "util"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }

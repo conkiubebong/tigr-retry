@@ -1,0 +1,27 @@
+"""Small deterministic random source (xorshift32) for jitter. Not for secrets."""
+
+
+class Rng:
+    state: int
+
+    def __init__(self, seed: int = 2463534242) -> None:
+        s: int = seed & 4294967295
+        if s == 0:
+            s = 2463534242
+        self.state = s
+
+    def next_u32(self) -> int:
+        x: int = self.state
+        x = x ^ ((x << 13) & 4294967295)
+        x = x ^ (x >> 17)
+        x = x ^ ((x << 5) & 4294967295)
+        self.state = x
+        return x
+
+    def below(self, n: int) -> int:
+        """Uniform-ish integer in [0, n); 0 when n <= 1 (62 random bits, modulo bias is negligible)."""
+        if n <= 1:
+            return 0
+        a: int = self.next_u32()
+        b: int = self.next_u32()
+        return (((a << 30) | (b >> 2)) % n)

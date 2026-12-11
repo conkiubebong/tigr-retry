@@ -1,0 +1,109 @@
+"""Known-answer and property tests for the integer part of retry (no float needed)."""
+from retry import Backoff, Retrier, Deadline, Rng, ManualClock, CircuitBreaker, TpsBudget
+from retry import JITTER_NONE, JITTER_FULL, JITTER_EQUAL, JITTER_DECORRELATED, STOP
+from retry import CLOSED, HALF_OPEN, OPEN, ERR_OPEN, ERR_TOO_MANY
+
+S: int = 1000000000
+checks: int = 0
+
+
+def expect(cond: bool, what: str) -> None:
+    global checks
+    checks += 1
+    if not cond:
+        raise RuntimeError("FAILED: " + what)
+
+
+# Rng is deterministic and below() stays in range.
+a = Rng(7)
+b = Rng(7)
+for i in range(1000):
+    x: int = a.below(1000)
+    expect(x == b.below(1000) and x >= 0 and x < 1000, "rng")
+expect(Rng(1).below(0) == 0 and Rng(1).below(1) == 0, "below small n")
+
+# Backoff without jitter: 100ms, 200ms, 400ms ... capped at 1s.
+nb = Backoff(100000000, S, JITTER_NONE)
+r = Rng(1)
+expect(nb.next(r) == 100000000 and nb.next(r) == 200000000 and nb.next(r) == 400000000, "doubling")
+expect(nb.next(r) == 800000000 and nb.next(r) == S and nb.next(r) == S, "cap")
+nb.reset()
+expect(nb.next(r) == 100000000, "reset")
+expect(Backoff(1, 9000000000000000000, JITTER_NONE).base_for(100) == 9000000000000000000, "no overflow at huge attempts")
+m = Backoff(1000, 100000, JITTER_NONE, 3, 2)
+expect(m.base_for(0) == 1000 and m.base_for(1) == 1500 and m.base_for(2) == 2250, "multiplier 3/2")
+
+# Jitter bounds over many draws.
+for mode in [JITTER_FULL, JITTER_EQUAL, JITTER_DECORRELATED]:
+    jb = Backoff(1000, 50000, mode)
+    jr = Rng(99)
+    for i in range(3000):
+        base: int = jb.base_for(jb.attempt)
+        d: int = jb.next(jr)
+        if mode == JITTER_FULL:
+            expect(d >= 0 and d <= base, "full jitter in [0, base]")
+        elif mode == JITTER_EQUAL:
+            expect(d >= base // 2 and d <= base, "equal jitter in [base/2, base]")
+        else:
+            expect(d >= 1000 and d <= 50000, "decorrelated in [min, max]")
+        if i % 40 == 39:
+            jb.reset()
+
+# Retrier: attempts, elapsed budget, deadline, hint.
+rt = Retrier(Backoff(S, 8 * S, JITTER_NONE), 4)
+rr = Rng(1)
+rt.start(0)
+expect(rt.next_delay(0, rr) == S and rt.next_delay(S, rr) == 2 * S and rt.next_delay(3 * S, rr) == 4 * S, "three delays")
+expect(rt.next_delay(7 * S, rr) == STOP, "stop after max_attempts tries")
+re2 = Retrier(Backoff(S, 8 * S, JITTER_NONE), 0, 5 * S)
+re2.start(100)
+expect(re2.next_delay(100, rr) == S, "within elapsed budget")
+expect(re2.next_delay(100 + S, rr) == 2 * S, "still within")
+expect(re2.next_delay(100 + 3 * S, rr) == STOP, "4s wait would pass 5s budget")
+re3 = Retrier(Backoff(S, 8 * S, JITTER_NONE), 0, 0, Deadline(10 * S))
+re3.start(0)
+expect(re3.next_delay(9 * S + 500000000, rr) == STOP, "deadline stops")
+re4 = Retrier(Backoff(S, 8 * S, JITTER_NONE))
+re4.start(0)
+expect(re4.next_delay(0, rr, 30 * S) == 30 * S, "server hint wins")
+dl = Deadline.after(5 * S, 3 * S)
+expect(dl.at_ns == 8 * S and not dl.expired(8 * S - 1) and dl.expired(8 * S), "deadline expiry")
+expect(dl.remaining_ns(6 * S) == 2 * S and dl.clamp(6 * S, 5 * S) == 2 * S and dl.clamp(6 * S, S) == S, "deadline clamp")
+expect(Deadline(-1).remaining_ns(0) > 1000000000000000, "no deadline")
+
+# Circuit breaker walk-through (gobreaker semantics).
+cb = CircuitBreaker(0, 2, 0, 10 * S, 0, 2)
+for i in range(3):
+    t: int = cb.allow(i)
+    expect(t >= 1, "closed allows")
+    cb.done(t, False, i)
+expect(cb.state(3) == OPEN, "3 consecutive failures (> 2) open the breaker")
+expect(cb.allow(4) == ERR_OPEN, "open rejects")
+expect(cb.state(10 * S + 2) == OPEN and cb.state(10 * S + 3) == HALF_OPEN, "half-open once the timeout has passed")
+t1: int = cb.allow(10 * S + 5)
+t2: int = cb.allow(10 * S + 5)
+expect(t1 >= 1 and t2 >= 1 and cb.allow(10 * S + 5) == ERR_TOO_MANY, "max_requests probes half-open")
+cb.done(t1, True, 10 * S + 6)
+cb.done(t2, True, 10 * S + 6)
+expect(cb.state(10 * S + 7) == CLOSED, "enough successes close it")
+expect(len(cb.drain_transitions()) == 3 and len(cb.drain_transitions()) == 0, "three transitions recorded once")
+t3: int = cb.allow(20 * S)
+cb.done(t3, False, 20 * S)
+tok: int = cb.allow(20 * S)
+cb.done(tok, False, 20 * S)
+tok2: int = cb.allow(20 * S)
+cb.done(tok2, False, 20 * S)
+tok3: int = cb.allow(20 * S)
+old: int = cb.allow(20 * S)
+cb.done(tok3, False, 20 * S)
+expect(cb.state(20 * S) == OPEN, "opened again")
+cb.done(old, True, 20 * S)
+expect(cb.counts()[0] == 0, "stale result is ignored")
+
+# Budget: reserve of 2/s over 1 s with 1:1 retries, then drained.
+bg = TpsBudget(0, S, 2, 1, 1)
+expect(bg.withdraw(0) and bg.withdraw(0) and not bg.withdraw(0), "reserve of two retries")
+bg.deposit(0)
+expect(bg.withdraw(0), "a deposit pays for a retry")
+expect(bg.withdraw(2 * S) and bg.balance() == 1, "after the ttl the debts expire and the reserve (2) is back")
+print(str(checks) + " unit checks passed")

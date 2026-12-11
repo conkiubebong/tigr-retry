@@ -1,0 +1,125 @@
+"""Float ports against cenkalti/backoff, jpillora/backoff and tower (backoff and budget)."""
+from retry import TpsBudget
+from retry.compat import CenkaltiBackoff, JpilloraBackoff, TowerBackoff, FloatSource, tps_amounts
+from golden_backoff import CENKALTI, JPILLORA, TOWER_BACKOFF, TOWER_BUDGET
+P: int = 1000000007
+
+
+class Lcg:
+    s: int
+
+    def __init__(self, seed: int) -> None:
+        self.s = seed
+
+    def next(self) -> int:
+        self.s = (self.s * 1103515245 + 12345) % 2147483648
+        return self.s >> 8
+
+    def wide(self, m: int) -> int:
+        a: int = self.next()
+        b: int = self.next()
+        return ((a << 23) | b) % m
+
+    def float53(self) -> float:
+        a: int = self.next()
+        b: int = self.next()
+        c: int = self.next()
+        m: int = (((a << 23) | b) << 7) | (c & 127)
+        if m == 0:
+            m = 1
+        return float(m) / 9007199254740992.0
+
+
+def fold(h: int, v: int) -> int:
+    return (h * 31 + (v + 1) % P) % P
+
+
+class LcgSource(FloatSource):
+    lcg: Lcg
+
+    def __init__(self, lcg: Lcg) -> None:
+        self.lcg = lcg
+
+    def next_float(self) -> float:
+        return self.lcg.float53()
+
+
+failures: int = 0
+
+
+def report(name: str, ok: bool, got: int) -> None:
+    global failures
+    print(name + ": " + ("PASS" if ok else "FAIL hash=" + str(got)))
+    if not ok:
+        failures += 1
+
+
+for c in CENKALTI:
+    r = Lcg(c[6])
+    now: int = 0
+    b = CenkaltiBackoff(0, c[0], c[1], c[2], c[3], c[4])
+    h: int = 0
+    for i in range(c[5]):
+        op: int = r.next() % 12
+        now += r.wide(c[7])
+        if op == 0:
+            b.reset(now)
+            h = fold(h, 7)
+        else:
+            h = fold(h, b.next_backoff(now, r.float53()))
+    report("cenkalti initial=" + str(c[0]) + " factor=" + str(c[1]) + " mult=" + str(c[2]), h == c[8], h)
+
+for q in JPILLORA:
+    r2 = Lcg(q[5])
+    src = LcgSource(r2)
+    jb = JpilloraBackoff(q[0], q[1], q[2], q[3] == 1)
+    h2: int = 0
+    for i in range(q[4]):
+        op2: int = r2.next() % 10
+        if op2 < 6:
+            h2 = fold(h2, jb.duration(src))
+        elif op2 == 6:
+            jb.reset()
+            h2 = fold(h2, 7)
+        else:
+            h2 = fold(h2, jb.for_attempt(float(r2.next() % 100), src))
+    report("jpillora min=" + str(q[0]) + " factor=" + str(q[2]) + " jitter=" + str(q[3]), h2 == q[6], h2)
+
+for w in TOWER_BACKOFF:
+    r3 = Lcg(w[4])
+    src3 = LcgSource(r3)
+    tb = TowerBackoff(w[0], w[1], w[2])
+    h3: int = 0
+    for i in range(w[3]):
+        if r3.next() % 25 == 0:
+            tb.restart()
+            h3 = fold(h3, 7)
+        h3 = fold(h3, tb.next_backoff(src3))
+    report("tower backoff min=" + str(w[0]) + " jitter=" + str(w[2]), h3 == w[5], h3)
+
+for z in TOWER_BUDGET:
+    r4 = Lcg(z[4])
+    amt: list[int] = tps_amounts(z[2])
+    bg = TpsBudget(0, z[0] * 1000000000, z[1], amt[0], amt[1])
+    h4: int = 0
+    now4: int = 0
+    for i in range(z[3]):
+        a4: int = r4.next()
+        if a4 % 4 != 0:
+            mult: int = 1
+            if a4 % 50 == 0:
+                mult = 40
+            now4 += r4.wide(z[5] * mult) * 1000000
+        if r4.next() % 3 != 0:
+            bg.deposit(now4)
+            h4 = fold(h4, 5)
+        else:
+            ok4: int = 0
+            if bg.withdraw(now4):
+                ok4 = 1
+            h4 = fold(h4, ok4)
+    report("tower budget ttl=" + str(z[0]) + " min_per_sec=" + str(z[1]) + " percent=" + str(z[2]), h4 == z[6], h4)
+
+if failures > 0:
+    raise RuntimeError("backoff differential failures: " + str(failures))
+print("BACKOFF DIFFERENTIAL PASSED")

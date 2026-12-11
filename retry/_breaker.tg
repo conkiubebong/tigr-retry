@@ -1,0 +1,151 @@
+"""Circuit breaker, behaviorally identical to sony/gobreaker v1.0.0 (MIT) with the clock injected.
+
+States: CLOSED 0, HALF_OPEN 1, OPEN 2 (gobreaker's numbering).
+"""
+CLOSED: int = 0
+HALF_OPEN: int = 1
+OPEN: int = 2
+ERR_OPEN: int = -1
+ERR_TOO_MANY: int = -2
+
+TRIP_CONSECUTIVE: int = 0
+TRIP_RATIO: int = 1
+
+
+class CircuitBreaker:
+    """`allow(now)` returns a generation token (>= 1) or ERR_OPEN / ERR_TOO_MANY; report the outcome
+    with `done(token, success, now)`. A token from an older generation is ignored (stale result).
+
+    Trip rule: TRIP_CONSECUTIVE trips when consecutive failures > p1 (gobreaker default p1 = 5);
+    TRIP_RATIO trips when requests >= p1 and failures * 100 >= p2 * requests.
+    `interval_ns` clears the counts of a closed breaker periodically (0 = never); `timeout_ns` is
+    the time spent open (default 60 s); `max_requests` probes are allowed half-open (default 1).
+    """
+
+    max_requests: int
+    interval_ns: int
+    timeout_ns: int
+    trip_mode: int
+    p1: int
+    p2: int
+    state_now: int
+    generation: int
+    requests: int
+    total_successes: int
+    total_failures: int
+    consecutive_successes: int
+    consecutive_failures: int
+    expiry_ns: int
+    has_expiry: bool
+    transitions: list[int]
+
+    def __init__(self, now_ns: int, max_requests: int = 1, interval_ns: int = 0, timeout_ns: int = 60000000000, trip_mode: int = 0, p1: int = 5, p2: int = 0) -> None:
+        self.max_requests = max_requests
+        if max_requests == 0:
+            self.max_requests = 1
+        self.interval_ns = interval_ns
+        if interval_ns <= 0:
+            self.interval_ns = 0
+        self.timeout_ns = timeout_ns
+        if timeout_ns <= 0:
+            self.timeout_ns = 60000000000
+        self.trip_mode = trip_mode
+        self.p1 = p1
+        self.p2 = p2
+        self.state_now = 0
+        self.generation = 0
+        self.expiry_ns = 0
+        self.has_expiry = False
+        self.transitions = []
+        self._new_generation(now_ns)
+
+    def _clear(self) -> None:
+        self.requests = 0
+        self.total_successes = 0
+        self.total_failures = 0
+        self.consecutive_successes = 0
+        self.consecutive_failures = 0
+
+    def _new_generation(self, now_ns: int) -> None:
+        self.generation += 1
+        self._clear()
+        if self.state_now == 0:
+            if self.interval_ns == 0:
+                self.has_expiry = False
+            else:
+                self.has_expiry = True
+                self.expiry_ns = now_ns + self.interval_ns
+        elif self.state_now == 2:
+            self.has_expiry = True
+            self.expiry_ns = now_ns + self.timeout_ns
+        else:
+            self.has_expiry = False
+
+    def _set_state(self, s: int, now_ns: int) -> None:
+        if self.state_now == s:
+            return
+        prev: int = self.state_now
+        self.state_now = s
+        self._new_generation(now_ns)
+        self.transitions.append(prev * 3 + s)
+
+    def _current(self, now_ns: int) -> int:
+        if self.state_now == 0:
+            if self.has_expiry and self.expiry_ns < now_ns:
+                self._new_generation(now_ns)
+        elif self.state_now == 2:
+            if self.expiry_ns < now_ns:
+                self._set_state(1, now_ns)
+        return self.state_now
+
+    def state(self, now_ns: int) -> int:
+        return self._current(now_ns)
+
+    def counts(self) -> list[int]:
+        """[requests, total_successes, total_failures, consecutive_successes, consecutive_failures]."""
+        return [self.requests, self.total_successes, self.total_failures, self.consecutive_successes, self.consecutive_failures]
+
+    def drain_transitions(self) -> list[int]:
+        """State changes since the last call, each coded `from * 3 + to`."""
+        t: list[int] = self.transitions
+        self.transitions = []
+        return t
+
+    def allow(self, now_ns: int) -> int:
+        s: int = self._current(now_ns)
+        if s == 2:
+            return -1
+        if s == 1 and self.requests >= self.max_requests:
+            return -2
+        self.requests += 1
+        return self.generation
+
+    def _ready_to_trip(self) -> bool:
+        if self.trip_mode == 0:
+            return self.consecutive_failures > self.p1
+        return self.requests >= self.p1 and self.total_failures * 100 >= self.p2 * self.requests
+
+    def done(self, token: int, success: bool, now_ns: int) -> None:
+        s: int = self._current(now_ns)
+        if token != self.generation:
+            return
+        if success:
+            if s == 0:
+                self.total_successes += 1
+                self.consecutive_successes += 1
+                self.consecutive_failures = 0
+            elif s == 1:
+                self.total_successes += 1
+                self.consecutive_successes += 1
+                self.consecutive_failures = 0
+                if self.consecutive_successes >= self.max_requests:
+                    self._set_state(0, now_ns)
+        else:
+            if s == 0:
+                self.total_failures += 1
+                self.consecutive_failures += 1
+                self.consecutive_successes = 0
+                if self._ready_to_trip():
+                    self._set_state(2, now_ns)
+            elif s == 1:
+                self._set_state(2, now_ns)

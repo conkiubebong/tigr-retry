@@ -1,0 +1,68 @@
+"""Retry budget, behaviorally identical to tower 0.5.3 `TpsBudget` (MIT) with the clock injected.
+
+Every request deposits, every retry withdraws; retries are allowed while the windowed balance
+(10 slots over `ttl_ns`) plus a reserve of `min_per_sec` retries per second covers them. This
+stops retry storms: retries can only be a bounded fraction of recent traffic.
+"""
+
+
+class TpsBudget:
+    """`deposit_amount` / `withdraw_amount` come from the retry percentage: percent <= 1 gives
+    (1, int(1/percent)), above 1 gives (1000, int(1000/percent)), 0 gives (0, 1). Use
+    `retry.compat.tps_amounts(percent)` for that conversion."""
+
+    ttl_ns: int
+    reserve: int
+    slots: list[int]
+    window_ns: int
+    writer: int
+    deposit_amount: int
+    withdraw_amount: int
+    gen_index: int
+    gen_time_ns: int
+
+    def __init__(self, now_ns: int, ttl_ns: int, min_per_sec: int, deposit_amount: int, withdraw_amount: int) -> None:
+        if ttl_ns < 1000000000 or ttl_ns > 60000000000:
+            raise ValueError("ttl must be between 1 and 60 seconds")
+        self.ttl_ns = ttl_ns
+        self.deposit_amount = deposit_amount
+        self.withdraw_amount = withdraw_amount
+        self.reserve = min_per_sec * (ttl_ns // 1000000000) * withdraw_amount
+        self.slots = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        self.window_ns = ttl_ns // 10
+        self.writer = 0
+        self.gen_index = 0
+        self.gen_time_ns = now_ns
+
+    def _expire(self, now_ns: int) -> None:
+        diff: int = now_ns - self.gen_time_ns
+        if diff < 0:
+            diff = 0
+        if diff < self.window_ns:
+            return
+        self.slots[self.gen_index] = self.writer
+        self.writer = 0
+        idx: int = (self.gen_index + 1) % 10
+        while diff > self.window_ns:
+            self.slots[idx] = 0
+            diff -= self.window_ns
+            idx = (idx + 1) % 10
+        self.gen_index = idx
+        self.gen_time_ns = now_ns
+
+    def balance(self) -> int:
+        total: int = self.writer + self.reserve
+        for v in self.slots:
+            total += v
+        return total
+
+    def deposit(self, now_ns: int) -> None:
+        self._expire(now_ns)
+        self.writer += self.deposit_amount
+
+    def withdraw(self, now_ns: int) -> bool:
+        self._expire(now_ns)
+        if self.balance() >= self.withdraw_amount:
+            self.writer -= self.withdraw_amount
+            return True
+        return False

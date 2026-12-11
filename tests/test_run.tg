@@ -1,0 +1,31 @@
+"""`run` with a fake clock (function values: Windows-only with DaoMai 0.2.4)."""
+from retry import Backoff, Retrier, Rng, ManualClock, run
+from retry import JITTER_NONE
+
+S: int = 1000000000
+checks: int = 0
+
+
+def expect(cond: bool, what: str) -> None:
+    global checks
+    checks += 1
+    if not cond:
+        raise RuntimeError("FAILED: " + what)
+
+# run with a fake clock: succeeds on the 3rd try after waiting 1s + 2s.
+clk = ManualClock(0)
+calls: list[int] = []
+
+
+def flaky(attempt: int) -> bool:
+    calls.append(attempt)
+    return attempt == 2
+
+
+ok: bool = run(flaky, Retrier(Backoff(S, 8 * S, JITTER_NONE), 5), clk, Rng(1))
+expect(ok and len(calls) == 3 and clk.now_ns() == 3 * S, "run retries then succeeds")
+clk2 = ManualClock(0)
+ok2: bool = run(flaky, Retrier(Backoff(S, 8 * S, JITTER_NONE), 2), clk2, Rng(1))
+expect(not ok2 and clk2.now_ns() == S, "run gives up after max_attempts")
+
+print(str(checks) + " run checks passed")

@@ -1,0 +1,11 @@
+"""The real monotonic clock, kept apart so the core never needs the runtime."""
+import time
+
+
+class SystemClock:
+    def now_ns(self) -> int:
+        return int(time.monotonic() * 1000000000.0)
+
+    def sleep_ns(self, d_ns: int) -> None:
+        if d_ns > 0:
+            time.sleep(float(d_ns) / 1000000000.0)

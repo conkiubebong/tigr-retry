@@ -1,0 +1,18 @@
+"""Clocks. `ManualClock` is the fake for tests: sleeping just moves it forward."""
+
+
+class ManualClock:
+    ns: int
+
+    def __init__(self, start_ns: int = 0) -> None:
+        self.ns = start_ns
+
+    def now_ns(self) -> int:
+        return self.ns
+
+    def advance(self, d_ns: int) -> None:
+        self.ns += d_ns
+
+    def sleep_ns(self, d_ns: int) -> None:
+        if d_ns > 0:
+            self.ns += d_ns

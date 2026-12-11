@@ -1,0 +1,81 @@
+"""Integer exponential backoff with the standard jitter strategies (AWS Architecture Blog,
+"Exponential Backoff And Jitter"). All values are nanoseconds."""
+from ._rng import Rng
+
+JITTER_NONE: int = 0
+JITTER_FULL: int = 1
+JITTER_EQUAL: int = 2
+JITTER_DECORRELATED: int = 3
+
+
+class Backoff:
+    """Delay before retry number `attempt` (0 first): min_ns * (mult_num/mult_den)^attempt, capped at max_ns.
+
+    jitter: NONE the plain value; FULL a random value in [0, base]; EQUAL base/2 plus a random
+    value in [0, base/2]; DECORRELATED min + random up to 3 * previous delay (capped).
+    """
+
+    min_ns: int
+    max_ns: int
+    jitter: int
+    mult_num: int
+    mult_den: int
+    attempt: int
+    prev_ns: int
+
+    def __init__(self, min_ns: int, max_ns: int, jitter: int = 1, mult_num: int = 2, mult_den: int = 1) -> None:
+        if min_ns < 1 or max_ns < min_ns:
+            raise ValueError("need 1 <= min_ns <= max_ns")
+        if mult_num <= mult_den or mult_den < 1:
+            raise ValueError("multiplier must be greater than 1")
+        self.min_ns = min_ns
+        self.max_ns = max_ns
+        self.jitter = jitter
+        self.mult_num = mult_num
+        self.mult_den = mult_den
+        self.attempt = 0
+        self.prev_ns = min_ns
+
+    def base_for(self, attempt: int) -> int:
+        """Delay without jitter for the given attempt number."""
+        b: int = self.min_ns
+        i: int = 0
+        while i < attempt:
+            if b >= self.max_ns:
+                return self.max_ns
+            if b > (self.max_ns * self.mult_den) // self.mult_num:
+                return self.max_ns
+            b2: int = (b * self.mult_num) // self.mult_den
+            if b2 <= b:
+                b2 = b + 1
+            b = b2
+            i += 1
+        if b > self.max_ns:
+            return self.max_ns
+        return b
+
+    def next(self, rng: Rng) -> int:
+        """Delay for the next retry; advances the attempt counter."""
+        base: int = self.base_for(self.attempt)
+        self.attempt += 1
+        d: int = base
+        if self.jitter == 1:
+            d = rng.below(base + 1)
+        elif self.jitter == 2:
+            half: int = base // 2
+            d = half + rng.below(base - half + 1)
+        elif self.jitter == 3:
+            hi: int = self.prev_ns * 3
+            if hi > self.max_ns or hi < 0:
+                hi = self.max_ns
+            if hi < self.min_ns:
+                hi = self.min_ns
+            d = self.min_ns + rng.below(hi - self.min_ns + 1)
+            if d > self.max_ns:
+                d = self.max_ns
+            self.prev_ns = d
+        return d
+
+    def reset(self) -> None:
+        self.attempt = 0
+        self.prev_ns = self.min_ns
