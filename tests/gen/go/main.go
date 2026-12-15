@@ -1,4 +1,4 @@
-// Generates golden vectors for tigr-retry from patched copies of sony/gobreaker,
+// Generates golden vectors for tigr_retry from patched copies of sony/gobreaker,
 // cenkalti/backoff and jpillora/backoff (clock and random source made injectable).
 // Run in this folder: go run .
 package main

@@ -1,6 +1,10 @@
 {
   "name": "tigr_retry",
   "description": "Retry with exponential backoff and jitter, deadlines, retry budget and circuit breaker; time-injected state machines.",
+  "summary": "Retry with exponential backoff and jitter, deadlines, retry budget and circuit breaker as time-injected state machines.",
+  "domain": "concurrency-utils",
+  "use_when": "Use it to retry flaky network calls with backoff or break a failing circuit; use tigr_ratelimit to throttle instead.",
+  "keywords": ["retry", "backoff", "exponential", "jitter", "circuit breaker", "deadline", "budget", "resilience"],
   "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {

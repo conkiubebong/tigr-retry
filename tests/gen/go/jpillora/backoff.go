@@ -114,5 +114,5 @@ func (b *Backoff) Copy() *Backoff {
 	}
 }
 
-// Patched by tigr-retry for tests: the random source is injectable.
+// Patched by tigr_retry for tests: the random source is injectable.
 var Rand = rand.Float64

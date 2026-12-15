@@ -379,5 +379,5 @@ func (cb *CircuitBreaker) toNewGeneration(now time.Time) {
 	}
 }
 
-// Patched by tigr-retry for tests: the clock is injectable.
+// Patched by tigr_retry for tests: the clock is injectable.
 var Now = time.Now

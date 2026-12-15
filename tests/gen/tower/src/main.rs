@@ -1,4 +1,4 @@
-// Generates golden vectors for tigr-retry from tower 0.5.3: ExponentialBackoff and TpsBudget,
+// Generates golden vectors for tigr_retry from tower 0.5.3: ExponentialBackoff and TpsBudget,
 // run on tokio's paused clock so that every duration is exact. Run: cargo run --quiet
 use std::time::Duration;
 use tokio::time::{self, Instant};
