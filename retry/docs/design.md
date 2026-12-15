@@ -18,7 +18,7 @@ powershell -NoProfile -File tests/run_tests.ps1
 
 ## Equivalence tests
 
-Goldens come from the original code over long pseudo-random schedules; each stores a rolling hash of every decision. `tests/gen/regen.ps1` rebuilds them; the sources are in `tests/gen/go` and `tests/gen/tower`. The Go libraries are patched copies with only the clock or the random source made injectable (see the "Patched by tigr-retry" lines).
+Goldens come from the original code over long pseudo-random schedules; each stores a rolling hash of every decision. `tests/gen/regen.ps1` rebuilds them; the sources are in `tests/gen/go` and `tests/gen/tower`. The Go libraries are patched copies with only the clock or the random source made injectable (see the "Patched by tigr_retry" lines).
 
 | Reference | Cases | Steps compared |
 |---|---|---|

@@ -1,4 +1,4 @@
-# tigr-retry documentation
+# tigr_retry documentation
 
 - [Backoff and retries](retries.md): delays, jitter, stop rules, deadlines, clocks.
 - [Circuit breaker](circuit-breaker.md): failing fast while a dependency is down.

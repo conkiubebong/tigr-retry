@@ -1,5 +1,5 @@
 {
-  "name": "tigr-retry",
+  "name": "tigr_retry",
   "description": "Retry with exponential backoff and jitter, deadlines, retry budget and circuit breaker; time-injected state machines.",
   "latest": "v0.1.0",
   "versions": {

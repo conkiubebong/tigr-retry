@@ -1,11 +1,11 @@
-# tigr-retry
+# tigr_retry
 
 Retry with exponential backoff and jitter, deadlines, a retry budget and a circuit breaker for network programs. The policies are state machines over integer nanoseconds that the caller supplies: they only answer "wait this long" or "stop", so behaviour is deterministic and testable. Tested on Windows x64 and Linux x64.
 
 ## Install
 
 ```sh
-daomai install tigr-retry
+daomai install tigr_retry
 ```
 
 ## Quick start

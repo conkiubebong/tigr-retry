@@ -2,7 +2,7 @@
 
 ## Capabilities
 
-Distribution `tigr-retry` exposes `import retry`.
+Distribution `tigr_retry` exposes `import retry`.
 
 | Capability | Public API | Verified targets |
 | --- | --- | --- |
